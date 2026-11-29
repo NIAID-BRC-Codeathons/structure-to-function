@@ -70,9 +70,16 @@ MECHANISM_RULES: list[tuple[str, re.Pattern[str]]] = [
         r"omcb|autotransporter|hemagglutinin|invasin", re.I)),
     ("invasion", re.compile(
         r"invasion|internalin|intimin|\bactin\b|endocyt|host cell entry|cell entry", re.I)),
+    # `chaperone` is NOT a bare token here. Matching it alone scored Skp and PpiD --
+    # general outer-membrane biogenesis -- as secretion machinery, which is what issue #49
+    # reported. A chaperone only counts when the text ties it to a secretion system.
+    # `\binc[a-z]?\b` is likewise gone: it was meant for chlamydial Inc proteins, which
+    # `inclusion membrane` already covers, and it matched every "IncF plasmid ..." product.
     ("secretion", re.compile(
         r"secretion system|type\s*(iii|iv|vi|3|4|6)\b|t[346]ss|effector|translocon|"
-        r"inclusion membrane|\binc[a-z]?\b\s|chaperone", re.I)),
+        r"inclusion membrane|"
+        r"(secretion|effector|t[346]ss|type\s*(iii|iv|vi|3|4|6))[\w\s-]{0,24}chaperone|"
+        r"chaperone[\w\s-]{0,24}(secretion|effector|t[346]ss)", re.I)),
     ("toxin", re.compile(
         r"toxin|enterotoxin|hemolys|haemolys|cytolys|leukocidin|phospholipase|"
         r"pore-forming|cytotox", re.I)),
@@ -98,6 +105,18 @@ MECHANISM_RULES: list[tuple[str, re.Pattern[str]]] = [
         r"virulence.*regulat|regulat.*virulence|\bphop\b|\bphoq\b|\bbvga?s?\b|"
         r"\bagr[abcd]?\b|quorum.sensing|\blux[ir]\b|\btox[rst]\b|\bvirf\b|\blcrf\b", re.I)),
 ]
+
+#: Conjugation and plasmid-mobilisation machinery. A type IV secretion system used for
+#: conjugative DNA transfer moves plasmids between bacteria; it does not inject effectors
+#: into a host cell, so it is not host-interaction evidence however well it matches the
+#: secretion vocabulary. Issue #49 reported both the IncF surface-exclusion protein and the
+#: T-DNA T4SS inner-membrane protein in the top band for exactly this reason.
+#:
+#: This suppresses only `secretion`. A conjugative pilus is still a pilus, so anything the
+#: adhesion rule independently matches is left alone.
+CONJUGATION_RE = re.compile(
+    r"conjugat|conjugal|\bt-dna\b|plasmid transfer|mobilizat|mobilisat|relaxase|"
+    r"\btra[a-z]\b\s*$|surface exclusion|entry exclusion|\bpil[a-z]?\s*operon", re.I)
 
 #: A generic two-component or response regulator. Only counts as virulence regulation
 #: when the protein is independently flagged as a virulence factor — the curated database
@@ -176,8 +195,13 @@ def classify_mechanisms(text: str | None, classifications: list[str] | None = No
     """
     found: list[str] = []
     haystack = text or ""
+    is_conjugation = bool(CONJUGATION_RE.search(haystack))
     for category, pattern in MECHANISM_RULES:
         if pattern.search(haystack):
+            # Conjugation machinery matches the secretion vocabulary without doing
+            # anything to a host; see CONJUGATION_RE.
+            if category == "secretion" and is_conjugation:
+                continue
             found.append(category)
     for classification in classifications or []:
         lowered = str(classification).lower()
