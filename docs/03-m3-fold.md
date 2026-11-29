@@ -35,6 +35,7 @@ that entry's coordinates, so the site is read out of the file M3 already has: th
 | Only our entity's chains line it | An entry can hold dozens of chains; a ligand bound to a neighbour is not our homolog's site. Chains come from `_struct_asym`. |
 | A metal site is a site, flagged `cofactor_required` | pitfalls #2. A predicted model will not contain the Mg²⁺ or Zn²⁺, so M4 must be told the site is incomplete rather than dock into a hole. |
 | A drug-like ligand outranks a metal | Both mark a real site; only the ligand shows the site takes a drug-sized molecule. |
+| A ubiquitous cofactor is its own kind, `component_kind: "cofactor"` | ADP, FAD, NAD, heme and the like mark real, well-defined sites — but the site belongs to the cofactor. A hit there competes with it, and the host's own enzymes have the same site, so selectivity is the first question asked of the result. Ranked below a plain ligand and above a metal. The list is `COFACTOR_COMPONENTS` in `pockets.py`. |
 | Reject a pocket whose own residues are poorly modelled | A pocket in a low-confidence region is not a pocket. Mean pLDDT over the pocket's residues, not the model's global mean. Only applied to AlphaFold models, where `B_iso_or_equiv` holds pLDDT; in an experimental entry the same column is a B-factor and no confidence is claimed. |
 
 **The template M3 collects is the one it reads the site from.** M2 records the best
@@ -42,7 +43,7 @@ qualifying hit *and* the best hit that binds something (`flags.holo_template`); 
 often not the same entry. M3 prefers the holo one, because a site to transfer is worth more
 than the last points of sequence identity (pitfalls #2), and records the swap and its
 `identity_drop` in `template_preference`. On `runs/mgen_G37` this is the difference between
-14 and 42 of 50 selected proteins having anything to transfer.
+14 and 41 of 50 selected proteins having anything to transfer.
 
 **No site is invented.** A site is only ever read from the entry that binds the component, so
 no superposition is involved and `aligned_to_known_site` is true exactly when the collected
@@ -50,6 +51,31 @@ structure *is* that entry. A protein whose homolog binds nothing gets no pocket 
 reason — uncovered, not "no pocket exists", the distinction issue #90 draws. Those proteins
 are what a detector such as P2Rank is for; `find_pockets` is where it plugs in, discovered on
 `PATH` like M2's annotation providers rather than required.
+
+### How far this reaches
+
+Measured on the two genomes run so far, over the 50 selected proteins each, with
+`python scripts/pocket_coverage_report.py runs/<id> --organism '<genus species>'`:
+
+| | *M. genitalium* G37 | *K. pneumoniae* HS11286 |
+| --- | ---: | ---: |
+| Holo template found | 41 (82%) | 49 (98%) |
+| …site of a non-cofactor ligand | 15 | 36 |
+| …site of a ubiquitous cofactor | 3 | 12 |
+| …metal only | 23 | 1 |
+| No holo template (all have an apo hit) | 9 | 1 |
+| Median template identity | 79% | 96% |
+| Templates from outside the query genus | 9 of 41 | 36 of 49 |
+
+HS11286 is the case the method was supposed to struggle with: its own proteins are largely
+not in the PDB. It does better than G37 anyway, because *E. coli* supplies 31 of its 49
+templates — and at near-identical orthology, median 96%, so the transfer is sound rather
+than a stretch. G37 has its own entries and still does worse, with nearly half its sites
+defined by a bare metal.
+
+The lesson is that pocket yield tracks **how well-studied the clade is**, not whether the
+genome itself has been solved. An organism with no model-organism relative is therefore
+still the untested case, and it is what the P2Rank route is for.
 
 ## Receptors and search boxes (issue #14, part B)
 

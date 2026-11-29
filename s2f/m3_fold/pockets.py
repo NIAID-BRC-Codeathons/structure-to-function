@@ -17,6 +17,10 @@ What this deliberately does not do:
 - It does not treat a metal as a drug site. A metal marks a real site, and a predicted model
   will not contain the metal, which is the failure pitfalls.md #2 is about: those pockets
   carry `cofactor_required` so M4 and M6 can say so rather than dock into a hole.
+- It does not call every bound ligand a drug site either. A site holding ADP, FAD or heme is
+  reported with `component_kind: "cofactor"`, because a hit there competes with the cofactor
+  and the host's own enzymes have the same site. It is still a site; it is not the same
+  claim. On `runs/hs11286` that is 12 of 49 sites.
 """
 
 from __future__ import annotations
@@ -38,6 +42,35 @@ MIN_POCKET_RESIDUES = 3
 #: the model's global score says: pitfalls.md says a pocket in a low-confidence region is not
 #: a pocket. Matches QualityThresholds.min_local_plddt.
 MIN_POCKET_PLDDT = 70.0
+
+#: Ubiquitous cofactors, nucleotides and prosthetic groups, by PDB chemical component id.
+#:
+#: A site lined by one of these is a real, well-defined site -- but it is *that component's*
+#: site. Two consequences M4 needs stated rather than inferred: a hit there competes with the
+#: cofactor, and the same site exists in the host's own enzymes, so selectivity is the first
+#: question asked of any result. M2 has already dropped waters, cryoprotectants and glycans,
+#: so this is not an additive filter; it separates two kinds of genuine ligand.
+#:
+#: Measured on `runs/hs11286`, 12 of 49 holo sites are of this kind, so the distinction is
+#: worth about a quarter of what M4 receives.
+COFACTOR_COMPONENTS = frozenset({
+    # Adenine and guanine nucleotides, with the usual non-hydrolysable analogues
+    "ATP", "ADP", "AMP", "ANP", "ACP", "AGS", "APC", "ADX",
+    "GTP", "GDP", "GMP", "GNP", "GSP", "5GP",
+    "UTP", "UDP", "UMP", "CTP", "CDP", "CMP", "TTP", "TDP",
+    # Nicotinamide and flavin
+    "NAD", "NAI", "NAP", "NDP", "NAJ", "NAX", "FAD", "FDA", "FMN", "FMA",
+    # Iron-sulfur clusters and hemes
+    "SF4", "FES", "F3S", "SF3", "CLF", "HEM", "HEA", "HEB", "HEC", "DHE", "HDD",
+    # Coenzyme A and acyl thioesters
+    "COA", "ACO", "CAA", "MCA", "SCA", "HAX",
+    # One-carbon, amine and thiamine chemistry
+    "SAH", "SAM", "MTA", "PLP", "PMP", "PLR", "TPP", "TDP", "THF", "FOL", "MTX",
+    # Other prosthetic groups and metal-organic cofactors
+    "BTN", "B12", "COB", "CNC", "MGD", "MSS", "MOS", "PQQ", "F43", "BPH", "CLA",
+    # Phosphate and metal-mimic ions that mark a catalytic site
+    "PO4", "PI", "2PO", "VO4", "BEF", "ALF", "AF3", "MGF",
+})
 
 
 @dataclass(frozen=True)
@@ -109,6 +142,18 @@ class Pocket:
         }
 
 
+def component_kind(comp_id: str, ligand_names: Iterable[str]) -> str:
+    """What sort of thing occupies this site: ``ligand``, ``cofactor`` or ``metal``.
+
+    The split between the first two is about what a hit there would mean, not about whether
+    the site is real. Both are observed sites; only one is evidence that the protein has
+    somewhere to put a compound that is not already part of the host's own metabolism.
+    """
+    if comp_id.upper() in COFACTOR_COMPONENTS:
+        return "cofactor"
+    return "ligand" if comp_id in set(ligand_names) else "metal"
+
+
 def _residue_key(atom: Atom) -> tuple[str, int | None, str | None, str]:
     return (atom.chain, atom.seq_id, atom.auth_seq_id, atom.comp_id)
 
@@ -178,7 +223,7 @@ def find_holo_sites(
     pockets: list[Pocket] = []
     for key, component_atoms in groups.items():
         chain, _, auth_seq_id, comp_id = key
-        kind = "ligand" if comp_id in ligand_names else "metal"
+        kind = component_kind(comp_id, ligand_names)
 
         nearest: dict[tuple[str, int | None, str | None, str], tuple[float, Atom]] = {}
         for atom in polymer:
@@ -241,8 +286,11 @@ def find_holo_sites(
             )
         )
 
+    # A site shown to bind something outside the host's own metabolism ranks first, then a
+    # cofactor site, then a bare metal. Within a kind, the better-enclosed site wins.
+    order = {"ligand": 0, "cofactor": 1, "metal": 2}
     pockets.sort(
-        key=lambda pocket: (pocket.component_kind != "ligand", -len(pocket.residues))
+        key=lambda pocket: (order.get(pocket.component_kind, 3), -len(pocket.residues))
     )
     return pockets
 
@@ -312,6 +360,11 @@ def find_pockets(
         "method": "holo_site_transfer",
         "pockets": len(pockets),
         "usable": len(usable),
+        # Counted separately so a run can say how much of its pocket yield is cofactor
+        # sites rather than sites for a compound the host does not already make.
+        "cofactor_sites": sum(
+            1 for pocket in pockets if pocket.component_kind == "cofactor"
+        ),
         "holo_template": entity or None,
         "template_is_collected_structure": is_template,
     }
