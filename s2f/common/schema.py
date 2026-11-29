@@ -37,6 +37,7 @@ SECTION_OWNERS = {
     "analyses": "M3/M4/M5",
     "disease": "M5",
     "report": "M6",
+    "full_report": "full report",
 }
 
 _PROVENANCE = {
@@ -161,6 +162,24 @@ _TRIAGE = {
     "additionalProperties": True,
 }
 
+_FUNCTION = {
+    "type": "object",
+    "properties": {
+        "status": {"enum": ["annotated", "none", "not_run"]},
+        "description": {"type": ["string", "null"]},
+        "description_source": {"type": ["string", "null"]},
+        "summary": {"type": ["string", "null"]},
+        "summary_source": {"type": ["string", "null"]},
+        "summary_evidence": {"type": ["string", "null"]},
+        "go": {"type": "object"},
+        "ec": {"type": "array", "items": {"type": "string"}},
+        "kegg_ko": {"type": "array", "items": {"type": "string"}},
+        "cog_category": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["status"],
+    "additionalProperties": True,
+}
+
 _PROTEIN = {
     "type": "object",
     "properties": {
@@ -176,6 +195,7 @@ _PROTEIN = {
         "specialty": {"type": "array"},
         "xrefs": _XREFS,
         "annotations": {"type": "array", "items": _ANNOTATION},
+        "function": _FUNCTION,
         "flags": _FLAGS,
         "triage": _TRIAGE,
     },
@@ -208,6 +228,8 @@ SECTION_SCHEMAS: dict[str, dict[str, Any]] = {
             "closest_genomes": {"type": "array"},
             "tree_newick": {"type": ["string", "null"]},
             "cga_job_id": {"type": ["string", "null"]},
+            "contigs": {"type": ["integer", "null"], "description": "number of contigs (#71)"},
+            "genome_length": {"type": ["integer", "null"], "description": "total length in bp (#71)"},
         },
         "additionalProperties": True,
     },
@@ -223,7 +245,83 @@ SECTION_SCHEMAS: dict[str, dict[str, Any]] = {
                 "path": {"type": ["string", "null"]},
                 "confidence": {"type": ["number", "string", "null"]},
                 "holo_template": {"type": ["object", "null"]},
-                "pockets": {"type": "array"},
+                # One binding site for M4 (#14). `residues` is the contract: M4 needs a
+                # residue list or a box, never a score alone. `cofactor_required` carries
+                # pitfalls.md #2 forward -- a site whose cofactor a model lacks is incomplete.
+                "pockets": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "minLength": 1},
+                            "method": {"type": "string", "minLength": 1},
+                            "component": {"type": ["string", "null"]},
+                            "component_kind": {
+                                "type": ["string", "null"],
+                                "enum": ["ligand", "metal", None],
+                            },
+                            # M3 writes one object per residue, because a bare number is
+                            # ambiguous once an entry has more than one chain. Plain
+                            # integers remain valid for records written before #14.
+                            "residues": {
+                                "type": "array",
+                                "items": {
+                                    "anyOf": [
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "chain": {"type": "string"},
+                                                "seq_id": {"type": ["integer", "null"]},
+                                                "auth_seq_id": {"type": ["string", "null"]},
+                                                "comp_id": {"type": "string"},
+                                            },
+                                            "required": ["chain"],
+                                            "additionalProperties": True,
+                                        },
+                                        {"type": "integer"},
+                                    ]
+                                },
+                            },
+                            "score": {"type": ["number", "null"]},
+                            # The search box M4 docks in, drawn round the site's own atoms.
+                            "box": {"type": ["object", "null"]},
+                            "vina_config": {"type": ["string", "null"]},
+                            "center": {
+                                "type": ["array", "null"],
+                                "items": {"type": "number"},
+                                "minItems": 3,
+                                "maxItems": 3,
+                            },
+                            "aligned_to_known_site": {"type": "boolean"},
+                            "cofactor_required": {"type": "boolean"},
+                            "usable": {"type": "boolean"},
+                            "reason": {"type": ["string", "null"]},
+                            "confidence": {"type": ["number", "null"]},
+                        },
+                        "required": ["id", "method", "residues", "aligned_to_known_site"],
+                        "additionalProperties": True,
+                    },
+                },
+                "pocket_search": {"type": ["object", "null"]},
+                # The prepared receptor (#14 part B). `fidelity` is the honesty flag M4 must
+                # read: "full" came from a real preparation tool, "reduced" from the
+                # built-in converter and is not fit for a reported result, "pdb_only" means
+                # no PDBQT was written rather than one being approximated.
+                "receptor": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "pdb_path": {"type": ["string", "null"]},
+                        "pdbqt_path": {"type": ["string", "null"]},
+                        "prepared_by": {"type": "string"},
+                        "fidelity": {
+                            "type": "string",
+                            "enum": ["full", "reduced", "pdb_only", "none"],
+                        },
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["prepared_by", "fidelity"],
+                    "additionalProperties": True,
+                },
                 "usable_for_docking": {"type": ["boolean", "null"]},
                 "reason": {"type": ["string", "null"]},
             },
@@ -352,6 +450,23 @@ SECTION_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "rendered_path": {"type": ["string", "null"]},
             "rendered_at": {"type": ["string", "null"]},
+            "counts": {"type": "object"},
+        },
+        "additionalProperties": True,
+    },
+    # The canonical report over the whole run. Its own key rather than M6's, because one
+    # module owns one section and two renderers writing the same key would each overwrite
+    # the other's record of what it produced. Adding a section is additive, not a
+    # tightening, so SCHEMA_VERSION is unchanged.
+    "full_report": {
+        "type": "object",
+        "properties": {
+            "rendered_path": {"type": ["string", "null"]},
+            "rendered_at": {"type": ["string", "null"]},
+            "bytes": {"type": ["integer", "null"]},
+            "sections_present": {"type": "array", "items": {"type": "string"}},
+            "sections_missing": {"type": "array", "items": {"type": "string"}},
+            "tabs": {"type": "array", "items": {"type": "string"}},
             "counts": {"type": "object"},
         },
         "additionalProperties": True,

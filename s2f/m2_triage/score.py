@@ -110,6 +110,21 @@ def best_hit(hits: list[SequenceHit]) -> SequenceHit | None:
     return max(qualifying, key=lambda hit: (hit_score(hit), hit.bitscore))
 
 
+def best_holo_hit(hits: list[SequenceHit]) -> SequenceHit | None:
+    """Best qualifying hit whose entry binds something, or None.
+
+    M3 transfers a binding site from this entry's own coordinates (issue #14), so what
+    matters is that *some* qualifying homolog is holo, not that the best-identity one is.
+    A drug-like ligand outranks a metal: both mark a real site, but only the ligand shows
+    the site accommodates a drug-sized molecule. Metal-only entries are still returned,
+    because a cofactor site is what pitfalls.md #2 asks M3 to flag rather than discard.
+    """
+    qualifying = [hit for hit in hits if hit_qualifies(hit) and (hit.ligands or hit.metals)]
+    if not qualifying:
+        return None
+    return max(qualifying, key=lambda hit: (bool(hit.ligands), hit_score(hit), hit.bitscore))
+
+
 @dataclass
 class TriageComponents:
     """The scored components, written to proteins.tsv so scoring is reproducible."""
@@ -138,6 +153,8 @@ class ProteinScore:
     score: float
     retrieval_status: str
     best_hit: SequenceHit | None = None
+    #: Best qualifying hit that binds a ligand or metal, for M3's site transfer (#14).
+    holo_hit: SequenceHit | None = None
     distinct_entries: int = 0
     qualifying_hits: int = 0
     flags: dict[str, object] = field(default_factory=dict)
@@ -152,11 +169,15 @@ class ProteinScore:
     error: str = ""
 
 
-def triage_score_from_components(components: TriageComponents) -> float:
-    """The single definition of the score; used by the pipeline and by the tests."""
+def triage_score_from_components(components: TriageComponents,
+                                 weights: dict[str, float] | None = None) -> float:
+    """The single definition of the score; used by the pipeline and by the tests.
+
+    ``weights`` defaults to ``WEIGHTS``; a scoring profile (``profiles.py``, #93) passes its own.
+    """
     values = components.as_dict()
     # human_homolog_penalty carries a negative weight, so one loop covers every component.
-    return round(sum(weight * values[name] for name, weight in WEIGHTS.items()), 6)
+    return round(sum(weight * values[name] for name, weight in (weights or WEIGHTS).items()), 6)
 
 
 def score_protein(
@@ -173,6 +194,7 @@ def score_protein(
     query_organism: str = "",
     query_taxonomy: Any = None,
     chembl_targets: Sequence[str] = (),
+    weights: dict[str, float] | None = None,
 ) -> ProteinScore:
     """Score one protein from its PDB hits and M1 specialty rows.
 
@@ -182,6 +204,7 @@ def score_protein(
     """
     qualifying = [hit for hit in hits if hit_qualifies(hit)]
     top = best_hit(hits)
+    holo = best_holo_hit(hits)
     pdb_evidence = (hit_score(top) / MAX_HIT_SCORE) if top is not None else 0.0
 
     if human_identity is None:
@@ -294,9 +317,10 @@ def score_protein(
         feature_id=protein.feature_id,
         product=protein.product,
         components=components,
-        score=triage_score_from_components(components),
+        score=triage_score_from_components(components, weights),
         retrieval_status=retrieval_status,
         best_hit=top,
+        holo_hit=holo,
         distinct_entries=len({hit.entry_id for hit in qualifying}),
         qualifying_hits=len(qualifying),
         flags=flags,
@@ -382,7 +406,8 @@ def human_homolog_disqualification(score: ProteinScore) -> str:
     return f"human homolog {identity:.1f}% identity ({source})"
 
 
-def rank_and_select(scores: list[ProteinScore], *, top_n: int = 50) -> list[ProteinScore]:
+def rank_and_select(scores: list[ProteinScore], *, top_n: int = 50,
+                    disqualify_human_homologs: bool = True) -> list[ProteinScore]:
     """Rank every protein, mark the top N *eligible* ones, and give each one a reason.
 
     A disqualified protein keeps its rank and its score — the ranking still records what the
@@ -402,7 +427,8 @@ def rank_and_select(scores: list[ProteinScore], *, top_n: int = 50) -> list[Prot
     selected = 0
     for index, score in enumerate(ordered, start=1):
         score.rank = index
-        score.disqualified = human_homolog_disqualification(score)
+        score.disqualified = (human_homolog_disqualification(score)
+                              if disqualify_human_homologs else "")
         if score.disqualified:
             score.selected = False
         elif selected < top_n:
