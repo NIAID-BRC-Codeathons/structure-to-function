@@ -110,6 +110,35 @@ nothing and why — it does not fail, and it does not record a failure. "We coul
 That `null` matters. A failed prediction is not a model judged unusable, and collapsing the
 two would reproduce exactly the "not run reads as zero" defect #90 was filed about.
 
+### How often this actually fires
+
+Measured on `runs/mgen_G37`, 542 proteins, reusing the run's own M2 evidence:
+
+| | |
+| --- | --- |
+| Reusable experimental structure (PDB) | 336 |
+| AlphaFold DB model | 163 |
+| **Nothing to reuse** | **43** (8%) |
+
+All 43 are proteins with **no UniProt cross-reference**, out of 66 such proteins in the run.
+That is the whole story: AlphaFold DB is keyed on UniProt and covers it comprehensively, so a
+protein that reaches UniProt almost always has a model waiting. Prediction is for the ones
+that do not.
+
+**On this genome, none of the 43 are in the selected top 50**, so `--predict` would do nothing
+on the default run. That is not an argument that the path is unnecessary — it is a statement
+of where it becomes necessary:
+
+- sequence-only and viral input (#94, #95), where there is no BV-BRC annotation and so often
+  no UniProt xref at all;
+- novel or poorly-studied genomes, where the hypothetical-protein fraction is high;
+- any run whose triage promotes uncharacterized proteins, which M2's `annotation_gap` weight
+  is explicitly designed to do.
+
+The honest summary for *M. genitalium* G37 is that its structural coverage is already 92%
+without predicting anything, and prediction is insurance against the genomes where that is
+not true. Re-measure this on a less-studied organism before treating the figure as general.
+
 ### The gate for a predicted model
 
 Predicted models reuse the pLDDT reasoning of the AFDB gate, with two differences that are
