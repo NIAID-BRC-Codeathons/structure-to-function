@@ -256,9 +256,12 @@ SECTION_SCHEMAS: dict[str, dict[str, Any]] = {
                             "id": {"type": "string", "minLength": 1},
                             "method": {"type": "string", "minLength": 1},
                             "component": {"type": ["string", "null"]},
+                            # `cofactor` is a ligand site occupied by something ubiquitous
+                            # (ADP, FAD, heme): a real site, but a hit there competes with
+                            # the cofactor and the host has the same site.
                             "component_kind": {
                                 "type": ["string", "null"],
-                                "enum": ["ligand", "metal", None],
+                                "enum": ["ligand", "cofactor", "metal", None],
                             },
                             # M3 writes one object per residue, because a bare number is
                             # ambiguous once an entry has more than one chain. Plain

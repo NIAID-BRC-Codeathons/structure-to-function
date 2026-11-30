@@ -75,6 +75,9 @@ def test_the_dry_run_defines_a_site_from_the_holo_fixture(tmp_path: Path) -> Non
     assert counts["with_pocket"] == 1
     assert counts["usable_pockets"] == 1
     assert counts["cofactor_required_pockets"] == 0
+    # 5RP is this enzyme's own substrate, not a cofactor every organism carries.
+    assert counts["cofactor_sites"] == 0
+    assert pockets[0]["component_kind"] == "ligand"
 
 
 def test_the_dry_run_prepares_a_receptor_and_a_box(tmp_path: Path) -> None:

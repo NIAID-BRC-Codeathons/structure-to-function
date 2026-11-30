@@ -184,6 +184,15 @@ def _write_manifest(
                 for pocket in record.get("pockets") or []
                 if pocket.get("cofactor_required")
             ),
+            # A site whose occupant is ADP, FAD, heme and the like. Real, but a hit there is
+            # cofactor-competitive and the host has the same site, so M4 should not read
+            # these as interchangeable with the rest.
+            "cofactor_sites": sum(
+                1
+                for record in summary.structures
+                for pocket in record.get("pockets") or []
+                if pocket.get("component_kind") == "cofactor"
+            ),
             "no_pocket": dict(
                 sorted(
                     Counter(

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from s2f.m3_fold.pockets import (CONTACT_DISTANCE, find_holo_sites, find_pockets,
-                                 reject_low_confidence)
+from s2f.m3_fold.pockets import (CONTACT_DISTANCE, component_kind, find_holo_sites,
+                                 find_pockets, reject_low_confidence)
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/m3/6MU0.cif"
 
@@ -144,6 +144,57 @@ def test_a_drug_like_ligand_outranks_a_metal() -> None:
     assert [pocket.component for pocket in pockets] == ["5RP", "MG"]
     # The entry holds a metal, so even the ligand site may be incomplete without it.
     assert all(pocket.cofactor_required for pocket in pockets)
+
+
+# --- cofactor sites are not the same claim as drug sites ---------------------------------
+
+
+def test_a_ubiquitous_cofactor_is_labelled_as_one() -> None:
+    """ADP's site is a real site, but it is ADP's (measured: 12 of 49 sites on hs11286)."""
+    assert component_kind("ADP", {"ADP"}) == "cofactor"
+    assert component_kind("FAD", {"FAD"}) == "cofactor"
+    assert component_kind("HEM", {"HEM"}) == "cofactor"
+    # A substrate or inhibitor nobody's metabolism is built around stays a plain ligand.
+    assert component_kind("5RP", {"5RP"}) == "ligand"
+    assert component_kind("TCL", {"TCL"}) == "ligand"
+    assert component_kind("MG", set()) == "metal"
+
+
+def test_a_cofactor_site_is_reported_but_ranked_below_a_real_ligand() -> None:
+    both = _cif([
+        _atom(1, "CA", "ASP", "A", 1, 0.0, 0.0, 0.0),
+        _atom(2, "CA", "HIS", "A", 2, 3.0, 0.0, 0.0),
+        _atom(3, "CA", "THR", "A", 3, 0.0, 3.0, 0.0),
+        _atom(4, "CA", "GLY", "A", 4, 0.0, 0.0, 3.0),
+        _atom(5, "PA", "ADP", "B", 201, 1.0, 1.0, 0.0, het=True),
+        _atom(6, "C1", "TCL", "B", 202, 1.0, 0.0, 1.0, het=True),
+    ])
+    pockets = find_holo_sites(both, ligands=["ADP", "TCL"], entity_id="1")
+
+    kinds = {pocket.component: pocket.component_kind for pocket in pockets}
+    assert kinds == {"TCL": "ligand", "ADP": "cofactor"}
+    # The site shown to bind something outside the host's own metabolism comes first.
+    assert [pocket.component for pocket in pockets][0] == "TCL"
+    # A cofactor occupying its own site is not the pitfalls #2 "site is incomplete" case:
+    # that flag is about a component the site needs and a predicted model would lack.
+    assert all(pocket.cofactor_required is False for pocket in pockets)
+
+
+def test_a_run_can_say_how_much_of_its_yield_is_cofactor_sites() -> None:
+    payload = _cif([
+        _atom(1, "CA", "ASP", "A", 1, 0.0, 0.0, 0.0),
+        _atom(2, "CA", "HIS", "A", 2, 3.0, 0.0, 0.0),
+        _atom(3, "CA", "THR", "A", 3, 0.0, 3.0, 0.0),
+        _atom(4, "PA", "ADP", "B", 201, 1.0, 1.0, 0.0, het=True),
+    ])
+    pockets, summary = find_pockets(
+        payload, source="pdb",
+        holo_template={"pdb_entity": "1ABC_1", "ligands": ["ADP"], "metals": []},
+        structure_accession="1ABC")
+
+    assert summary["cofactor_sites"] == 1
+    assert summary["pockets"] == 1
+    assert pockets[0]["component_kind"] == "cofactor"
 
 
 # --- against a real entry ---------------------------------------------------------------

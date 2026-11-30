@@ -564,6 +564,8 @@ def tab_structures(report: dict[str, Any]) -> str:
     with_pocket = sum(1 for row in structures if row.get("pockets"))
     cofactor = sum(1 for row in structures for pocket in _rows(row.get("pockets"))
                    if pocket.get("cofactor_required"))
+    cofactor_sites = sum(1 for row in structures for pocket in _rows(row.get("pockets"))
+                         if pocket.get("component_kind") == "cofactor")
     out = ["<div class='card'><h2>Structures</h2>",
            f"<p class='lead'><b>{len(structures)}</b> collected"
            + (f", <b>{usable}</b> passing the quality gate" if usable else "")
@@ -572,6 +574,9 @@ def tab_structures(report: dict[str, Any]) -> str:
              "prediction unless a row says so."
            + (f" {cofactor} pocket(s) need a cofactor the structure may not carry, so the "
               "site is incomplete without it." if cofactor else "")
+           + (f" {cofactor_sites} are the site of a ubiquitous cofactor such as ADP or FAD: "
+              "real sites, but a compound binding there competes with the cofactor and the "
+              "host has the same site." if cofactor_sites else "")
            + " A protein with no pocket has not been shown to lack one: the reason column "
              "says which case it fell into.</p>",
            "<div class='tablewrap'><table><thead><tr>"
@@ -867,6 +872,8 @@ def _pocket_cell(structure: dict[str, Any]) -> str:
         residues = _rows(pocket.get("residues"))
         label = esc(str(pocket.get("component") or pocket.get("id") or "site"))
         bits = [f"<b>{label}</b>", f"{len(residues)} residues"]
+        if pocket.get("component_kind") == "cofactor":
+            bits.append("cofactor site")
         if pocket.get("cofactor_required"):
             bits.append("needs cofactor")
         if pocket.get("usable") is False:
