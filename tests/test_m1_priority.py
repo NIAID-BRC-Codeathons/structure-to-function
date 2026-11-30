@@ -63,6 +63,49 @@ def test_a_generic_two_component_system_is_not_virulence_regulation() -> None:
     assert classify_mechanisms("transcriptional regulator, LysR family") == []
 
 
+def test_a_housekeeping_chaperone_is_not_secretion_machinery() -> None:
+    """Issue #49: a bare `chaperone` token put envelope biogenesis in the top band.
+
+    Skp and PpiD fold outer-membrane proteins. They were scoring as "Secretion &
+    effectors" because the product text says "chaperone" and "outer membrane", which is
+    envelope vocabulary rather than secretion-system membership.
+    """
+    assert classify_mechanisms("Periplasmic chaperone of outer membrane proteins Skp") == []
+    assert classify_mechanisms("Peptidyl-prolyl cis-trans isomerase PpiD") == []
+    assert classify_mechanisms("Chaperone protein DnaJ") == []
+    assert classify_mechanisms("Chaperone protein ClpB (ATP-dependent unfoldase)") == []
+
+
+def test_a_chaperone_tied_to_a_secretion_system_still_counts() -> None:
+    """The fix must not cost the real thing: T3SS effector chaperones are the point."""
+    assert classify_mechanisms("Type III secretion chaperone") == ["secretion"]
+    assert classify_mechanisms("T3SS effector chaperone SicP") == ["secretion"]
+    assert classify_mechanisms("chaperone required for effector translocation") == ["secretion"]
+
+
+def test_conjugation_machinery_is_not_host_directed_secretion() -> None:
+    """Issue #49: IncF plasmid transfer and a T-DNA T4SS sat in the top band.
+
+    A conjugative type IV system moves plasmids between bacteria. It matches the
+    secretion vocabulary exactly and does nothing to a host, so it must not earn
+    host-interaction points.
+    """
+    assert "secretion" not in classify_mechanisms(
+        "IncF plasmid conjugative transfer surface exclusion protein TraT")
+    assert "secretion" not in classify_mechanisms(
+        "Inner membrane protein of type IV secretion of T-DNA complex, TonB-like")
+    # A conjugative pilus is still a pilus: only the secretion claim is suppressed.
+    assert classify_mechanisms(
+        "IncF plasmid conjugative transfer pilus assembly protein TraH") == ["adhesion"]
+
+
+def test_a_plasmid_incompatibility_name_is_not_a_chlamydial_inc_protein() -> None:
+    """`\\binc[a-z]?\\b` was meant for chlamydial Inc proteins and caught every IncF/IncP."""
+    assert classify_mechanisms("IncF plasmid stability protein") == []
+    # The real target is still matched, by the phrase that actually identifies it.
+    assert classify_mechanisms("inclusion membrane protein IncA") == ["secretion"]
+
+
 def test_a_generic_regulator_counts_once_a_database_says_it_is_a_virulence_factor() -> None:
     # The curated flag supplies the context the product string does not.
     assert classify_mechanisms(

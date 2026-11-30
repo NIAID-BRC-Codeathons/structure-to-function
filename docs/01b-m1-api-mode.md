@@ -140,6 +140,49 @@ Growth conditions are per-row attributed: `source` is either `this genome` or
 `species-typical (N genomes)`. "This genome is anaerobic" and "most genomes of this species
 are anaerobic" are different claims and the report must not present the second as the first.
 
+## What `m1_priority` currently ranks (issue #49)
+
+Measured against `data/benchmarks/klebsiella_hs11286_priority.tsv`, a curated truth set of
+71 HS11286 features — 31 established host-interaction factors, 40 confusables. Reproduce
+with `python scripts/priority_benchmark.py runs/hs11286`.
+
+**Baseline, recorded before any change: precision 35% (7/20 labelled in the top 50),
+recall 23% (7/31).** That number comes first on purpose — tuning weights and then
+reporting the improved figure is pitfall #12.
+
+Three findings, in increasing order of importance:
+
+1. **`named_gene` is unreachable on this data.** BV-BRC's `genome_feature` records carry no
+   `gene` field at all here: 0 of 5,523 features and 0 of 2,592 specialty rows. The +1
+   weight can never fire, which is enough on its own to explain the non-monotonic dip #49
+   noticed in the score histogram. It also means any benchmark keyed on gene symbols —
+   which is what #49 proposes — cannot be built from this data.
+
+2. **The secretion rule was over-firing, and is now fixed.** A bare `chaperone` token and a
+   `\binc[a-z]?\b` pattern were matching envelope biogenesis (Skp, PpiD, even DnaJ and
+   ClpB) and every IncF plasmid product. Conjugation machinery — a type IV system that
+   moves plasmids between bacteria — now also fails to earn secretion points, because it
+   does nothing to a host. This removed **61 of 101** secretion assignments genome-wide
+   with no false negatives: genuine T3SS/T6SS effector chaperones still match.
+
+3. **Fixing it changed the top-50 precision not at all**, and that is the real result. The
+   top band is not polluted by the mechanism rule. It is dominated by
+   `housekeeping_essential` — RNA polymerase, DNA gyrase, topoisomerase IV, EF-Tu, IleRS —
+   which reach the ceiling on `drug_target` (3) + `essential` (2) without any
+   host-interaction evidence at all. 12 of the 13 negatives in the top 50 are this class.
+
+So `m1_priority` no longer ranks what `priority.py` says it ranks. Its docstring claims
+*host-interaction evidence in the annotation*; since the `drug_target` and `essential`
+weights landed, it ranks **known antibacterial drug targets**. Both are defensible things
+to want. They are not the same thing, and the module currently documents one and computes
+the other.
+
+**This is a scoring-policy decision, not a bug to patch quietly.** Either the weights drop
+to restore a pathogenesis ranking, or the docstring and the field name change to say it
+ranks druggability. The benchmark flags the 13 `housekeeping_essential` entries as
+contested for exactly this reason: under the second reading they are positives and the
+measurement inverts.
+
 ## Acceptance checks
 
 * An API `proteins[]` record has exactly the keys a CGA one has.
