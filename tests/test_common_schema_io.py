@@ -41,7 +41,10 @@ def test_fixture_validates() -> None:
 
 def test_fixture_has_the_shape_the_issue_asks_for() -> None:
     report = load_fixture()
-    assert len(report["proteins"]) == 6
+    # Seven, one of which (peg.777) is selected with no structural evidence at all.
+    # The fixture carries that case on purpose: a genome where every selected protein
+    # already has a PDB or AFDB model is not one this pipeline will meet (#54).
+    assert len(report["proteins"]) == 7
     assert len(report["structures"]) == 1
     assert len(report["ligands"]) == 3
     assert len(report["docking"]) == 2

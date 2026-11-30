@@ -17,25 +17,36 @@ def test_dry_run_collects_fixture_structures_without_network(tmp_path: Path) -> 
 
     report = read_report(run_dir)
     structures = report["structures"]
-    assert len(structures) == 4
-    assert {record["source"] for record in structures} == {"pdb"}
-    assert all(record["collection_status"] == "collected" for record in structures)
-    assert all(record["usable_for_docking"] is True for record in structures)
-    assert all(record["quality_gate"]["provisional"] is True for record in structures)
-    assert all((run_dir / record["path"]).exists() for record in structures)
+    assert len(structures) == 5
+    # Four of the five have a reusable structure. The fifth has none, and without
+    # --predict this command leaves it as a declared gap rather than quietly dropping it.
+    collected = [r for r in structures if r["collection_status"] == "collected"]
+    gaps = [r for r in structures if r["collection_status"] == "prediction_required"]
+    assert len(collected) == 4 and len(gaps) == 1
+    assert {record["source"] for record in collected} == {"pdb"}
+    assert all(record["usable_for_docking"] is True for record in collected)
+    assert all(record["quality_gate"]["provisional"] is True for record in collected)
+    assert all((run_dir / record["path"]).exists() for record in collected)
     assert all("elapsed_seconds" in record for record in structures)
-    assert all(record["method"] == "download_existing_structure" for record in structures)
+    assert all(record["method"] == "download_existing_structure" for record in collected)
     assert all("params" in record for record in structures)
+    # A gap is not a judgement: the quality gate never ran on it.
+    assert gaps[0]["usable_for_docking"] is None
     validate("structures", structures)
 
     manifest = json.loads((run_dir / "m3_fold" / "run.json").read_text())
     assert manifest["module"] == "m3_fold"
     assert manifest["command"][-2:] == ["--run", str(run_dir)]
-    assert manifest["counts"]["selected"] == 4
+    assert manifest["counts"]["selected"] == 5
     assert manifest["counts"]["collected"] == 4
+    assert manifest["counts"]["prediction_required"] == 1
     assert manifest["counts"]["usable_for_docking"] == 4
+    assert manifest["prediction"] == {"enabled": False,
+                                      "reason": "--predict was not passed"}
     assert manifest["counts"]["not_usable_for_docking"] == 0
-    assert manifest["counts"]["quality_pending"] == 0
+    # The one gap: no coordinates, so no verdict. Counted apart from a model the
+    # gate judged unusable, which is what not_usable_for_docking means.
+    assert manifest["counts"]["quality_pending"] == 1
     assert manifest["parameters"]["confidence_gate_applied"] is True
     assert manifest["counts"]["failed"] == 0
     assert len(manifest["input_report_sha256"]) == 64
@@ -66,7 +77,10 @@ def test_the_dry_run_defines_a_site_from_the_holo_fixture(tmp_path: Path) -> Non
     validate("structures", structures)
 
     # The three apo proteins get no pocket, and each says why rather than looking unexamined.
-    apo = [record for record in structures if not record["pockets"]]
+    # The unstructured protein is excluded: it has no coordinates to search at all,
+    # which is a different thing from having been searched and found pocket-free.
+    apo = [record for record in structures
+           if not record["pockets"] and record.get("pocket_search")]
     assert len(apo) == 3
     assert all(record["pocket_search"]["status"] == "no_pocket" for record in apo)
     assert all("P2Rank" in record["pocket_search"]["reason"] for record in apo)

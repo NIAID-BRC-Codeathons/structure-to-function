@@ -1,7 +1,8 @@
 # M3 structure fixtures
 
-Real files, trimmed. Nothing here is synthetic, so a test that passes against them is a test
-against the mmCIF the RCSB actually serves.
+The mmCIF files are real entries, trimmed, so a test that passes against them is a test
+against what the RCSB actually serves. The one exception is `predictions/`, which is
+synthetic and says so below; nothing else here is invented.
 
 | File | Entry | What it is | Trimming |
 | --- | --- | --- | --- |
@@ -38,3 +39,36 @@ residue numbers in the tests are the ones the PDB entry uses.
 They are single-model, single-conformer excerpts. Alternate locations, multiple models and
 assembly generation are untested here, and a structure whose site spans a crystallographic
 symmetry mate would need the full entry.
+
+## `predictions/` — synthetic, and deliberately so
+
+`predictions/fig_243273.25.peg.777_predicted.pdb` **is not a real prediction.** It is a
+generated CA-only backbone with a hand-written pLDDT profile, used by `--dry-run --predict`
+and by `tests/test_m3_predict.py` to exercise the issue-54 path with no backend, no network,
+no credentials and no GPU.
+
+It is synthetic on purpose rather than for convenience. Committing a real ESMFold model would
+mean committing a file nobody can regenerate without a GPU, and whose pLDDT values we would
+then be asserting against without being able to say where they came from. A fixture whose
+every number is chosen and explained is more useful for testing a *gate* than a real model
+whose numbers we cannot justify.
+
+| | |
+| --- | --- |
+| Sequence | 60 residues, in `sequences/proteins.faa`, for `fig\|243273.25.peg.777` |
+| Coverage | 60 of 60 residues modelled, so the coverage check passes |
+| Mean pLDDT | 83.32, above the provisional 70 gate |
+| Low-confidence | residues 1–4 and 58–60, so the masking path is exercised, not merely present |
+
+The accompanying `.json` supplies the provenance a real backend would report — backend name,
+version, seed, mean pLDDT — so the record written in a dry run has the same shape as one from
+a real run.
+
+`fig|243273.25.peg.777` exists in `fixtures/report.fixture.json` for this purpose: it is
+selected by triage and has no PDB hit, no AFDB model and no UniProt cross-reference. Before
+it was added, every selected protein in the fixture had a reusable structure, which is not a
+situation this pipeline will often meet and made the prediction path untestable end to end.
+
+What this fixture cannot test: real folding, PAE, multi-chain models, and whether any
+particular backend's CLI contract matches `local_esmfold_predictor`. That last one is checked
+against the real tool or not at all.
