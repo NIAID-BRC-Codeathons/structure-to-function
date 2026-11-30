@@ -462,6 +462,36 @@
         "selected": true,
         "reason": "PDB 1YDX_1 identity 100%, coverage 100%, 2.30 A; uncharacterized product"
       }
+    },
+    {
+      "feature_id": "fig|243273.25.peg.777",
+      "locus_tag": "MG_777",
+      "product": "putative lipoprotein",
+      "aa_length": 60,
+      "xrefs": {
+        "uniprot": null,
+        "uniparc": null,
+        "route": null,
+        "checked": true
+      },
+      "annotations": [],
+      "flags": {
+        "virulence": false,
+        "amr": false,
+        "essential_ortholog": false,
+        "human_homolog": false,
+        "human_homolog_identity": null,
+        "secreted": false,
+        "membrane": false,
+        "experimental_homolog": null,
+        "predicted_model": null
+      },
+      "triage": {
+        "score": 0.44,
+        "selected": true,
+        "components": {},
+        "reason": "selected on annotation gap alone; no structural evidence of any kind"
+      }
     }
   ],
   "kg": {

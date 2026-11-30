@@ -1,0 +1,10 @@
+{
+  "backend": "fixture-esmfold",
+  "backend_version": "fixture-1.0",
+  "params": {
+    "note": "committed fixture, no backend ran"
+  },
+  "seed": 7,
+  "job_id": null,
+  "mean_plddt": 83.32
+}

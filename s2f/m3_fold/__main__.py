@@ -22,11 +22,20 @@ from pathlib import Path
 from ..common.http import CachedJsonClient, DownloadedFile
 from ..common.io import read_report, report_path, update_section
 from .collect import StructureCandidate, collect_existing
+from .predict import (
+    ESMFOLD_TOOLS,
+    available_backend,
+    fixture_predictor,
+    load_sequences,
+    local_esmfold_predictor,
+    predict_missing,
+)
 from .quality import POLICY_VERSION, QualityThresholds
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORT_FIXTURE = REPO_ROOT / "fixtures" / "report.fixture.json"
 STRUCTURE_FIXTURES = REPO_ROOT / "fixtures" / "m3"
+PREDICTION_FIXTURES = STRUCTURE_FIXTURES / "predictions"
 
 
 def _seed_dry_run(run_dir: Path) -> None:
@@ -78,6 +87,7 @@ def run(args: argparse.Namespace) -> int:
         min_mean_plddt=args.min_mean_plddt,
         min_afdb_coverage=args.min_afdb_coverage,
         min_local_plddt=args.min_local_plddt,
+        min_predicted_coverage=args.min_predicted_coverage,
     )
     summary = collect_existing(
         report,
@@ -88,6 +98,10 @@ def run(args: argparse.Namespace) -> int:
         receptors=args.receptors,
         pdbqt_fallback=args.pdbqt_fallback,
     )
+    prediction = None
+    if args.predict:
+        prediction = _predict(args, run_dir, summary.structures, quality_thresholds)
+
     update_section(run_dir, "structures", summary.structures)
     _write_manifest(
         run_dir,
@@ -98,6 +112,7 @@ def run(args: argparse.Namespace) -> int:
         input_report_sha256=input_report_sha256,
         cache_dir=cache_dir,
         quality_thresholds=quality_thresholds,
+        prediction=prediction,
     )
 
     print(
@@ -106,7 +121,54 @@ def run(args: argparse.Namespace) -> int:
         f"{sum(record.get('usable_for_docking') is True for record in summary.structures)} "
         "passed the provisional quality gate."
     )
+    if prediction is not None:
+        if prediction.backend is None:
+            # Not a failure. No backend installed means we could not try, which is a
+            # different claim from trying and failing, and the line must not blur them.
+            print(
+                f"Prediction: no backend on PATH ({', '.join(ESMFOLD_TOOLS)}); "
+                f"{prediction.attempted} proteins still have no structure."
+            )
+        else:
+            print(
+                f"Prediction ({prediction.backend}): {prediction.predicted} of "
+                f"{prediction.attempted} predicted, {prediction.failed} failed."
+            )
     return 0 if summary.failed == 0 else 1
+
+
+def _predict(
+    args: argparse.Namespace,
+    run_dir: Path,
+    structures: list[dict],
+    quality_thresholds: QualityThresholds,
+):
+    """Fill the structural gaps `collect_existing` left, in place."""
+    if args.dry_run:
+        backend, predictor = "fixture", fixture_predictor(PREDICTION_FIXTURES)
+        sequences = load_sequences(STRUCTURE_FIXTURES / "sequences")
+    else:
+        backend = args.prediction_backend or available_backend()
+        sequences = load_sequences(Path(args.m1) if args.m1 else run_dir / "m1")
+        predictor = (
+            local_esmfold_predictor(
+                backend,
+                workdir=run_dir / "m3_fold" / "predictions",
+                seed=args.prediction_seed,
+                timeout=args.prediction_timeout,
+            )
+            if backend
+            else None
+        )
+    return predict_missing(
+        structures,
+        run_dir,
+        predictor,
+        sequences,
+        quality_thresholds=quality_thresholds,
+        backend_name=backend,
+        limit=args.prediction_limit,
+    )
 
 
 def _write_manifest(
@@ -119,6 +181,7 @@ def _write_manifest(
     input_report_sha256: str,
     cache_dir: Path | None,
     quality_thresholds: QualityThresholds,
+    prediction=None,
 ) -> None:
     finished = datetime.now(timezone.utc)
     source_counts = Counter(record["source"] for record in summary.structures)
@@ -228,6 +291,34 @@ def _write_manifest(
             if record.get("collection_status") == "failed"
         ],
     }
+    # #54. Absent when --predict was not passed, so "prediction was not run" and "prediction
+    # ran and predicted nothing" are distinguishable in the manifest, not just in the log.
+    if prediction is not None:
+        manifest["prediction"] = {
+            "enabled": True,
+            "backend": prediction.backend,
+            "backend_discovered_from": sorted(ESMFOLD_TOOLS),
+            "attempted": prediction.attempted,
+            "predicted": prediction.predicted,
+            "failed": prediction.failed,
+            "skipped_existing_structure": prediction.skipped,
+            "usable_for_docking": prediction.usable_for_docking,
+            "limit": args.prediction_limit,
+            "seed": args.prediction_seed,
+            "timeout_seconds": args.prediction_timeout,
+            "failures": [
+                {"feature_id": record["feature_id"], "reason": record.get("reason")}
+                for record in summary.structures
+                if record.get("collection_status") == "prediction_failed"
+            ],
+            "still_without_structure": [
+                record["feature_id"]
+                for record in summary.structures
+                if record.get("collection_status") == "prediction_required"
+            ],
+        }
+    else:
+        manifest["prediction"] = {"enabled": False, "reason": "--predict was not passed"}
     out = run_dir / "m3_fold" / "run.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -298,6 +389,46 @@ def build_parser() -> argparse.ArgumentParser:
         default=70.0,
         help="mask AFDB residues below this pLDDT (default: 70)",
     )
+    gate.add_argument(
+        "--min-predicted-coverage",
+        type=float,
+        default=0.90,
+        help="minimum fraction of the query sequence a predicted model must cover "
+             "(default: 0.90); catches a truncated model, not weak homology",
+    )
+
+    predict_group = parser.add_argument_group("structure prediction (#54)")
+    predict_group.add_argument(
+        "--predict",
+        action="store_true",
+        help="predict a structure for every selected protein with no PDB or AFDB model; "
+             f"needs one of ({', '.join(ESMFOLD_TOOLS)}) on PATH, and reports that it "
+             "predicted nothing when there is none",
+    )
+    predict_group.add_argument(
+        "--prediction-backend",
+        default="",
+        help="force a prediction command instead of discovering one on PATH",
+    )
+    predict_group.add_argument(
+        "--prediction-limit",
+        type=int,
+        default=0,
+        help="predict at most N proteins (default: no limit)",
+    )
+    predict_group.add_argument(
+        "--prediction-seed",
+        type=int,
+        default=None,
+        help="seed recorded with every prediction and passed to the backend where it honours one",
+    )
+    predict_group.add_argument(
+        "--prediction-timeout",
+        type=int,
+        default=1800,
+        help="per-protein prediction timeout in seconds (default: 1800)",
+    )
+    parser.add_argument("--m1", default="", help="override the M1 directory holding proteins.faa")
 
     docking = parser.add_argument_group("receptor preparation (#14)")
     docking.add_argument(

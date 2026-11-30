@@ -54,3 +54,8 @@ jobs:
             python -m "s2f.$module" --run "$RUNNER_TEMP/dry/$module" --dry-run
             echo "::endgroup::"
           done
+
+      - name: M3 prediction runs offline, with no backend, network or GPU (#54)
+        # The committed fixture stands in for a prediction backend. This checks the CLI path
+        # specifically; the unit tests cover the decisions it makes.
+        run: python -m s2f.m3_fold --run "$RUNNER_TEMP/dry/m3_predict" --dry-run --predict

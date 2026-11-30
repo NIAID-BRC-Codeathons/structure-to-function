@@ -26,6 +26,10 @@ class QualityThresholds:
     min_mean_plddt: float = 70.0
     min_afdb_coverage: float = 0.80
     min_local_plddt: float = 70.0
+    #: A prediction is made from the query sequence itself, so coverage is not a homology
+    #: question here -- it only catches a backend that returned a truncated model. It is
+    #: therefore stricter than the AFDB gate, where coverage measures a different thing.
+    min_predicted_coverage: float = 0.90
 
     def as_dict(self) -> dict[str, float]:
         return asdict(self)
@@ -51,6 +55,8 @@ def assess_structure(
         return _assess_pdb(evidence or {}, thresholds)
     if source == "afdb":
         return _assess_afdb(evidence or {}, coordinate_file, thresholds)
+    if source == "predicted":
+        return _assess_predicted(evidence or {}, coordinate_file, thresholds)
     return QualityDecision(
         False,
         f"no quality policy is defined for structure source {source!r}",
@@ -189,6 +195,108 @@ def _assess_afdb(
     )
 
 
+def _assess_predicted(
+    evidence: dict[str, Any], coordinate_file: bytes, thresholds: QualityThresholds
+) -> QualityDecision:
+    """Gate a model this pipeline predicted, rather than one it looked up.
+
+    The pLDDT reasoning is the same as the AFDB gate's, but two things differ and the
+    distinction is the point of having a separate policy. Coverage here is not a homology
+    measurement -- the model was built from the query sequence itself -- so it only detects a
+    truncated or partially-returned model, and it is held to a stricter threshold. And the
+    mean pLDDT is computed from the coordinates when the backend does not report one, so that
+    a backend which returns no summary confidence is still gated rather than waved through.
+    """
+    residue_confidence = residue_plddt(coordinate_file)
+    reported_mean = _number_or_none(evidence.get("mean_plddt"))
+    observed_mean = (
+        sum(value for _, _, value in residue_confidence) / len(residue_confidence)
+        if residue_confidence
+        else None
+    )
+    mean_plddt = reported_mean if reported_mean is not None else observed_mean
+
+    sequence_length = _number_or_none(evidence.get("sequence_length"))
+    coverage = (
+        len(residue_confidence) / sequence_length
+        if sequence_length and sequence_length > 0
+        else None
+    )
+
+    masked_regions = _low_confidence_regions(residue_confidence, thresholds.min_local_plddt)
+    confident_residues = sum(
+        value >= thresholds.min_local_plddt for _, _, value in residue_confidence
+    )
+
+    checks = [
+        _minimum_check("mean_plddt", mean_plddt, thresholds.min_mean_plddt),
+        _minimum_check("sequence_coverage", coverage, thresholds.min_predicted_coverage),
+        {
+            "metric": "per_residue_plddt",
+            "value": len(residue_confidence),
+            "operator": ">",
+            "threshold": 0,
+            "passed": bool(residue_confidence),
+            "reason": (
+                f"per-residue pLDDT found for {len(residue_confidence)} residues"
+                if residue_confidence
+                else "predicted coordinates contain no readable per-residue pLDDT"
+            ),
+        },
+        {
+            "metric": "confident_residues",
+            "value": confident_residues,
+            "operator": ">",
+            "threshold": 0,
+            "passed": confident_residues > 0,
+            "reason": (
+                f"{confident_residues} residues have pLDDT >= {thresholds.min_local_plddt:g}"
+                if confident_residues
+                else f"no residues have pLDDT >= {thresholds.min_local_plddt:g}"
+            ),
+        },
+    ]
+    observed = {
+        "mean_plddt": mean_plddt,
+        "mean_plddt_source": "backend" if reported_mean is not None else "coordinates",
+        "mean_plddt_from_coordinates": observed_mean,
+        "coverage": coverage,
+        "sequence_length": int(sequence_length) if sequence_length else None,
+        "modelled_residues": len(residue_confidence),
+        "assessed_residues": len(residue_confidence),
+        "confident_residues": confident_residues,
+        "masked_residues": len(residue_confidence) - confident_residues,
+    }
+    details = _details("predicted", thresholds, observed, checks, masked_regions)
+    details["mask_policy"] = "exclude listed residues from pocket search; coordinates are unchanged"
+    details["pae"] = {
+        "status": "not_available",
+        "reason": "no prediction backend wired here returns a PAE matrix yet",
+    }
+
+    failed = [check for check in checks if not check["passed"]]
+    if failed:
+        return QualityDecision(
+            False,
+            "predicted model failed provisional quality gate: "
+            + "; ".join(check["reason"] for check in failed),
+            details,
+        )
+
+    masked_count = observed["masked_residues"]
+    mask_text = (
+        f"; {masked_count} low-confidence residues masked from pocket search"
+        if masked_count
+        else "; no low-confidence residues require masking"
+    )
+    return QualityDecision(
+        True,
+        f"predicted model passes provisional pLDDT/coverage gate: mean pLDDT "
+        f"{mean_plddt:.1f}, coverage {coverage:.1%}{mask_text}; PAE not available",
+        details,
+    )
+
+
 def _details(
     source: str,
     thresholds: QualityThresholds,
@@ -237,6 +345,59 @@ def _maximum_check(metric: str, value: float | None, threshold: float) -> dict[s
         "passed": passed,
         "reason": reason,
     }
+
+
+def residue_plddt(payload: bytes) -> list[tuple[str, int, float]]:
+    """One pLDDT per residue, from either an mmCIF or a PDB coordinate file.
+
+    AlphaFold DB hands us mmCIF, but ESMFold and the BV-BRC prediction service both write
+    PDB, where the same number sits in the B-factor column. Sniffing the format here keeps
+    every caller working in `(chain, seq_id, pLDDT)` regardless of which backend ran.
+
+    A file neither reader understands yields no values, which fails the auditable
+    local-confidence check rather than silently passing.
+    """
+    if _looks_like_mmcif(payload):
+        return _mmcif_residue_plddt(payload)
+    return _pdb_residue_plddt(payload)
+
+
+def _looks_like_mmcif(payload: bytes) -> bool:
+    head = payload[:4096].lstrip()
+    return head.startswith(b"data_") or b"_atom_site." in payload[:65536]
+
+
+def _pdb_residue_plddt(payload: bytes) -> list[tuple[str, int, float]]:
+    """CA-atom B-factors from a PDB file, read by the format's fixed columns.
+
+    PDB is column-oriented, not whitespace-delimited: splitting on spaces merges fields as
+    soon as a coordinate is wide enough to touch its neighbour, which is routine. The slices
+    below are the ones the format specification fixes.
+    """
+    residues: list[tuple[str, int, float]] = []
+    seen: set[tuple[str, int]] = set()
+    for raw in payload.splitlines():
+        # First model only. A multi-model file would otherwise report every residue once per
+        # model, inflating the coverage measurement into passing a truncated prediction.
+        if raw.startswith(b"ENDMDL"):
+            break
+        if not raw.startswith(b"ATOM"):
+            continue
+        line = raw.decode("ascii", "replace")
+        if len(line) < 66 or line[12:16].strip().upper() != "CA":
+            continue
+        chain = line[21:22].strip() or "A"
+        try:
+            seq_id = int(line[22:26])
+            b_factor = float(line[60:66])
+        except ValueError:
+            continue
+        key = (chain, seq_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        residues.append((chain, seq_id, b_factor))
+    return residues
 
 
 def _mmcif_residue_plddt(payload: bytes) -> list[tuple[str, int, float]]:
